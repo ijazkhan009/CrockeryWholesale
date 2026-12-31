@@ -1,0 +1,203 @@
+// Crockery Wholesale System — core data model
+// Stock and customer balances are never stored directly: both are always
+// derived by summing ledger rows (StockLedger / Invoice-Payment), the same
+// pattern used in PharmacyPos, so there is one source of truth per number.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// SQLite's Prisma connector has no native enum support, so Role, OrderStatus
+// and MovementType are plain strings here; the valid values for each are
+// defined once in src/constants.js and enforced by Zod at the API boundary.
+
+model User {
+  id           Int      @id @default(autoincrement())
+  username     String   @unique
+  passwordHash String
+  role         String   // Admin | Sales | Warehouse | Delivery
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+}
+
+model CustomerGroup {
+  id         Int             @id @default(autoincrement())
+  name       String          @unique // e.g. "Retail Shop", "Hotel/Restaurant", "Sub-Dealer"
+  customers  Customer[]
+  priceList  PriceListEntry[]
+}
+
+model Customer {
+  id              Int           @id @default(autoincrement())
+  name            String
+  phone           String?
+  address         String?
+  customerGroupId Int
+  customerGroup   CustomerGroup @relation(fields: [customerGroupId], references: [id])
+  creditLimit     Decimal       @default(0)
+  isActive        Boolean       @default(true)
+  // True for exactly one seeded "Walk-in / Cash Customer" account shared by
+  // anyone with no account of their own — order confirmation auto-records a
+  // full cash payment for it, so its balance always settles back to 0.
+  isWalkIn        Boolean       @default(false)
+  createdAt       DateTime      @default(now())
+  orders          Order[]
+  invoices        Invoice[]
+  payments        Payment[]
+}
+
+model Warehouse {
+  id      Int          @id @default(autoincrement())
+  name    String
+  address String?
+  stock   StockLedger[]
+  orders  Order[]
+}
+
+model Product {
+  id           Int              @id @default(autoincrement())
+  sku          String           @unique
+  name         String
+  category     String?
+  baseUnit     String           @default("Piece") // unit that stock quantities are always counted in
+  reorderLevel Int              @default(0) // in base units; 0 = no low-stock alert for this product
+  isActive     Boolean          @default(true)
+  createdAt    DateTime         @default(now())
+  variants     ProductVariant[]
+  units        ProductUnit[]
+}
+
+/// A sellable variation of a product (pattern/color/size). A product with no
+/// real variants still gets exactly one ProductVariant row, so every other
+/// table (pricing, stock, orders) can consistently reference variantId.
+model ProductVariant {
+  id          Int             @id @default(autoincrement())
+  productId   Int
+  product     Product         @relation(fields: [productId], references: [id])
+  sku         String          @unique
+  name        String          // e.g. "Blue Floral / Large" or "Default"
+  costPrice   Decimal
+  isActive    Boolean         @default(true)
+  stockLedger StockLedger[]
+  orderItems  OrderItem[]
+  priceList   PriceListEntry[]
+}
+
+/// Units of measure a product can be ordered in, e.g. Piece (factor 1),
+/// Dozen (factor 12), Carton (factor 48) — all stock math happens in base units.
+model ProductUnit {
+  id                Int     @id @default(autoincrement())
+  productId         Int
+  product           Product @relation(fields: [productId], references: [id])
+  unitName          String
+  conversionFactor  Int     // how many base units one of this unit equals
+  orderItems        OrderItem[]
+
+  @@unique([productId, unitName])
+}
+
+/// Per-customer-group selling price for a variant, priced per base unit.
+model PriceListEntry {
+  id              Int            @id @default(autoincrement())
+  variantId       Int
+  variant         ProductVariant @relation(fields: [variantId], references: [id])
+  customerGroupId Int
+  customerGroup   CustomerGroup  @relation(fields: [customerGroupId], references: [id])
+  pricePerBaseUnit Decimal
+
+  @@unique([variantId, customerGroupId])
+}
+
+/// Every stock movement, ever. Current stock for a variant (optionally per
+/// warehouse) is SUM(changeQty) — there is no stored "current stock" column.
+model StockLedger {
+  id            Int            @id @default(autoincrement())
+  variantId     Int
+  variant       ProductVariant @relation(fields: [variantId], references: [id])
+  warehouseId   Int
+  warehouse     Warehouse      @relation(fields: [warehouseId], references: [id])
+  changeQty     Int            // positive = stock in, negative = stock out; always in base units
+  movementType  String         // Purchase | Sale | ReturnIn | Damage | Adjustment
+  referenceType String?        // e.g. "Order", "Return"
+  referenceId   Int?
+  notes         String?
+  createdAt     DateTime       @default(now())
+  createdBy     String?
+}
+
+model Order {
+  id           Int         @id @default(autoincrement())
+  orderNumber  String      @unique
+  customerId   Int
+  customer     Customer    @relation(fields: [customerId], references: [id])
+  // Which warehouse fulfills this order — chosen once at creation, used for
+  // every line's stock check/deduction on confirmation and for restocking on
+  // any later return against it. One order ships from exactly one warehouse;
+  // splitting a single order across warehouses isn't supported.
+  warehouseId  Int         @default(1)
+  warehouse    Warehouse   @relation(fields: [warehouseId], references: [id])
+  status       String      @default("Pending") // Pending | Confirmed | Packed | Dispatched | Delivered | Cancelled
+  orderDate    DateTime    @default(now())
+  notes        String?
+  createdBy    String?
+  items        OrderItem[]
+  invoice      Invoice?
+  returns      ReturnRecord[]
+}
+
+model OrderItem {
+  id          Int            @id @default(autoincrement())
+  orderId     Int
+  order       Order          @relation(fields: [orderId], references: [id])
+  variantId   Int
+  variant     ProductVariant @relation(fields: [variantId], references: [id])
+  unitId      Int
+  unit        ProductUnit    @relation(fields: [unitId], references: [id])
+  quantity    Int            // in the chosen unit, not base units
+  unitPrice   Decimal        // price per chosen unit at time of order
+  lineTotal   Decimal
+  returns     ReturnRecord[]
+}
+
+model Invoice {
+  id            Int      @id @default(autoincrement())
+  invoiceNumber String   @unique
+  orderId       Int      @unique
+  order         Order    @relation(fields: [orderId], references: [id])
+  customerId    Int
+  customer      Customer @relation(fields: [customerId], references: [id])
+  totalAmount   Decimal
+  invoiceDate   DateTime @default(now())
+}
+
+/// A customer's running balance is SUM(Invoice.totalAmount) - SUM(Payment.amount)
+/// for that customer — never stored, same ledger approach as stock.
+model Payment {
+  id         Int      @id @default(autoincrement())
+  customerId Int
+  customer   Customer @relation(fields: [customerId], references: [id])
+  amount     Decimal
+  method     String?  // Cash, Bank Transfer, Cheque, etc.
+  paymentDate DateTime @default(now())
+  notes      String?
+  createdBy  String?
+}
+
+/// A return against a specific order line. Approving it inserts a
+/// MovementType.ReturnIn row in StockLedger for the returned quantity.
+model ReturnRecord {
+  id          Int       @id @default(autoincrement())
+  orderId     Int
+  order       Order     @relation(fields: [orderId], references: [id])
+  orderItemId Int
+  orderItem   OrderItem @relation(fields: [orderItemId], references: [id])
+  quantity    Int       // in the order item's unit
+  reason      String?
+  returnDate  DateTime  @default(now())
+  createdBy   String?
+}
