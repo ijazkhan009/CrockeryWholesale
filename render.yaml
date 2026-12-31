@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: crockery-wholesale-api
+    runtime: node
+    plan: free
+    rootDir: server
+    buildCommand: npm install && npx prisma migrate deploy
+    startCommand: npm start
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: DIRECT_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: CLIENT_ORIGIN
+        sync: false

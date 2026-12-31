@@ -4,17 +4,24 @@
 // pattern used in PharmacyPos, so there is one source of truth per number.
 
 generator client {
-  provider = "prisma-client-js"
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "rhel-openssl-3.0.x"]
 }
 
+// Lives in its own Postgres schema ("crockery", set via the `schema` query
+// param on both URLs below) inside a Postgres database shared with other
+// apps — so its tables/data never collide with another app's "public"
+// schema even though the underlying database is shared.
 datasource db {
-  provider = "sqlite"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL") // pooled (pgbouncer) — used at runtime
+  directUrl = env("DIRECT_URL")   // unpooled — used by `prisma migrate`
 }
 
-// SQLite's Prisma connector has no native enum support, so Role, OrderStatus
-// and MovementType are plain strings here; the valid values for each are
-// defined once in src/constants.js and enforced by Zod at the API boundary.
+// Role, OrderStatus and MovementType are plain strings (not native Postgres
+// enums) so the original SQLite-compatible schema didn't need two dialects;
+// the valid values for each are defined once in src/constants.js and
+// enforced by Zod at the API boundary.
 
 model User {
   id           Int      @id @default(autoincrement())

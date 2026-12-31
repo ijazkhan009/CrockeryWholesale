@@ -13,7 +13,9 @@ const reportRoutes = require("./routes/reports");
 
 const app = express();
 
-app.use(cors());
+// CLIENT_ORIGIN restricts CORS to the deployed frontend's origin in production;
+// left unset (e.g. in local dev) it allows any origin.
+app.use(cors({ origin: process.env.CLIENT_ORIGIN || "*" }));
 app.use(express.json());
 
 app.get("/api/health", (req, res) => res.json({ status: "ok" }));
