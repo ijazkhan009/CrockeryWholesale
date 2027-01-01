@@ -10,6 +10,7 @@ const invoiceRoutes = require("./routes/invoices");
 const paymentRoutes = require("./routes/payments");
 const returnRoutes = require("./routes/returns");
 const reportRoutes = require("./routes/reports");
+const adminSeedRoutes = require("./routes/adminSeed"); // TEMPORARY — see routes/adminSeed.js
 
 const app = express();
 
@@ -29,6 +30,7 @@ app.use("/api/invoices", invoiceRoutes);
 app.use("/api/payments", paymentRoutes);
 app.use("/api/returns", returnRoutes);
 app.use("/api/reports", reportRoutes);
+app.use("/api/admin", adminSeedRoutes); // TEMPORARY — see routes/adminSeed.js
 
 app.use((req, res) => res.status(404).json({ error: "Not found." }));
 
