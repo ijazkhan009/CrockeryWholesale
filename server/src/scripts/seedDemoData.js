@@ -231,8 +231,11 @@ async function seedDemoData() {
         const available = stockAvailable[variant.id] ?? 0;
         if (available <= 0) continue;
         if (baseQty > available) {
-          baseQty = available;
-          quantity = Math.max(1, Math.floor(baseQty / unit.conversionFactor));
+          // Round DOWN to a whole unit's worth of the available stock — never
+          // up, or this could still oversell past 0 when less than one full
+          // unit (e.g. one Carton = 48 base units) remains.
+          quantity = Math.floor(available / unit.conversionFactor);
+          if (quantity <= 0) continue;
           baseQty = quantity * unit.conversionFactor;
         }
       }
