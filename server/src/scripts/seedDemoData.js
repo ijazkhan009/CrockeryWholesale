@@ -2,9 +2,14 @@
 // invoice/payment/stock history so the dashboard and reports aren't empty
 // for a demo. Purely additive, and every row it creates is tagged "[DEMO]"
 // in its notes field so it can be identified (or cleaned up) later. Guards
-// against being run twice. Exposed temporarily via POST /api/admin/seed-demo
-// (Admin-only) so it runs from Vercel's network path, since direct local
-// connections to the Supabase pooler were intermittently TLS-resetting.
+// against being run twice (no-ops if any [DEMO] order already exists).
+//
+// Already run once against production. To run again elsewhere (e.g. a
+// fresh environment), either call it from a local script pointed at that
+// database, or temporarily wire it up behind an Admin-only route the way
+// routes/adminSeed.js (since removed) did — useful if local connections to
+// the database can't be established directly, since this module only needs
+// whatever network path is already proven to reach it.
 const prisma = require("../prismaClient");
 
 const DEMO_TAG = "[DEMO]";
