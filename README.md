@@ -5,8 +5,10 @@ Node/Express API (`/server`) and a React (Vite) frontend (`/client`).
 
 ## Stack
 
-- **Server:** Node.js, Express, Prisma ORM, SQLite (dev) — JWT auth, role-based access
+- **Server:** Node.js, Express, Prisma ORM, Postgres — JWT auth, role-based access
 - **Client:** React 18, Vite, React Router, Axios
+- **Live:** Vercel (serverless function + static build), Supabase Postgres — see
+  [Deployment](#deployment) below
 
 ## Data model highlights
 
@@ -20,9 +22,11 @@ Node/Express API (`/server`) and a React (Vite) frontend (`/client`).
   unit makes sense while all stock math happens consistently in base units.
 - **Pricing is per customer group** (Retail Shop / Hotel-Restaurant / Sub-Dealer, etc.),
   not a single flat price list — each variant has one price per group.
-- **SQLite's Prisma connector has no native enum support** — `Role`, `OrderStatus`,
-  and `MovementType` are plain strings, with their valid values centralized in
-  `server/src/constants.js` and enforced by Zod at the API boundary.
+- **`Role`, `OrderStatus`, and `MovementType` are plain strings, not Postgres
+  enums** — a holdover from when this ran on SQLite (no native enum support there),
+  kept as-is when migrating to Postgres to avoid an unrelated schema change. Valid
+  values are centralized in `server/src/constants.js` and enforced by Zod at the
+  API boundary.
 - **A return is recorded as a positive-amount Payment** ("Credit Note") rather than a
   separate ledger concept — crediting a customer for returned goods is economically
   identical to them having paid that much, so it reuses the existing balance formula.
@@ -79,11 +83,14 @@ intended way to walk back a confirmed order instead.
 ```powershell
 cd server
 npm install
+copy .env.example .env   # fill in DATABASE_URL / DIRECT_URL / JWT_SECRET
 npx prisma migrate dev --name init
 node prisma/seed.js
 npm run dev
 ```
-API runs at `http://localhost:4000`.
+API runs at `http://localhost:4000`. `DATABASE_URL`/`DIRECT_URL` point at a
+Postgres database (see [Deployment](#deployment) for how the live app is set up —
+local dev normally targets the same Supabase project's `crockery` schema).
 
 Seeded logins: `admin` / `admin123` (Admin), `sales1` / `sales123` (Sales),
 `warehouse1` / `warehouse123` (Warehouse).
@@ -115,9 +122,9 @@ App runs at `http://localhost:5173` (proxies `/api` to the server). A
 - [x] 13. Admin panel UI (Products, Customers, Inventory, Payments)
 - [x] 14. Reports & dashboard UI (sales summary, top sellers, receivables aging,
       low-stock widget)
-- [~] 15. Testing & deployment prep — manually verified end-to-end (see below);
-      45 automated backend tests now in place (see below); not yet deployed
-      anywhere (still SQLite/local)
+- [x] 15. Testing & deployment prep — manually verified end-to-end (see below);
+      54 automated backend tests in place (see below); deployed live on Vercel
+      (see [Deployment](#deployment))
 
 ## What's been verified end to end
 
@@ -137,11 +144,12 @@ npm test
 ```
 
 54 Jest + Supertest tests across 10 files (`server/tests/`), run against a
-dedicated `prisma/test.db` (migrated fresh via `migrate deploy` in
-`globalSetup.js`, wiped between test files, deleted after the run) — never
-the real `dev.db`. Routes are hit over HTTP via `supertest(app)`
-(`server/src/app.js` exports the Express app separately from `index.js`'s
-`listen()` call, specifically so tests can do this without a live port).
+dedicated `crockery_test` Postgres schema on the same database (dropped and
+recreated fresh via `migrate deploy` in `globalSetup.js`, dropped again after
+the run) — never the `crockery` schema the app actually uses. Routes are hit
+over HTTP via `supertest(app)` (`server/src/app.js` exports the Express app
+separately from `index.js`'s `listen()` call, specifically so tests can do
+this without a live port).
 
 Coverage focuses on the highest-risk logic first, per the note that used to
 be here:
@@ -196,10 +204,47 @@ network calls, no server needed to run them). Covers:
 - `apiErrorMessage` helper: plain-string errors, Zod `fieldErrors` flattening,
   and the generic fallback.
 
+## Deployment
+
+The app is live on Vercel, serving both the built React app and the API from one
+project/domain:
+
+- **Database:** a dedicated `crockery` Postgres schema inside the same Supabase
+  project that backs another app (BuizBoats) — kept fully separate by schema, not
+  a separate database, since that project's own code never touches raw Postgres.
+  Tests run against a sibling `crockery_test` schema on the same database.
+  `DATABASE_URL` (pooled, port 6543, `pgbouncer=true`) is used at runtime;
+  `DIRECT_URL` (unpooled, port 5432) is used only by `prisma migrate` — both carry
+  `?schema=crockery`. See `server/.env.example`.
+- **API:** `api/index.js` is a single Vercel serverless function wrapping the
+  existing Express app (`module.exports = app`) — Vercel passes the original
+  `req.url` through unmodified, so no route changes were needed. `vercel.json`
+  explicitly rewrites every `/api/*` request there
+  (`{"source": "/api/(.*)", "destination": "/api"}`); relying on Vercel's
+  filesystem-based `[...path].js` catch-all convention did *not* work for nested
+  paths like `/api/auth/login` on this project's "Other" framework preset, so
+  don't reintroduce that pattern.
+- **Frontend:** a separate rewrite sends every non-`/api` path to `/index.html`
+  for client-side routing (`{"source": "/((?!api/).*)", "destination": "/index.html"}`)
+  — the negative lookahead matters, since a plain `/(.*)` catch-all would shadow
+  the API rewrite above and swallow every `/api/*` request.
+- **Build:** the root `package.json`'s `vercel-build` script builds the client
+  then runs `prisma generate` for the server (`server/package.json` has `prisma`
+  in `dependencies`, not `devDependencies`, plus a `postinstall: prisma generate`,
+  so the client stays buildable on its own too).
+- **Deployment Protection (Vercel Authentication)** is off for this project, so
+  the URL is reachable without a Vercel login — toggled via the Vercel REST API
+  (`PATCH /v9/projects/{id}` with `ssoProtection: null`), since this CLI version
+  has no dedicated subcommand for it.
+- To redeploy: `vercel --prod --yes` from the repo root (Vercel CLI `48.x`
+  avoided both a Windows symlink issue in `69.x`'s dependency cache and a
+  server-side minimum-version rejection in versions below `47.2.x`).
+
 ## Suggested next steps
 
 - Expand client test coverage to the remaining pages (Orders, Inventory,
   Payments, Reports, Products) — the setup above covers the pattern, the rest
   is more of the same.
 - Decide on customer self-service login, if wanted.
-- Deployment target (Postgres + a real host) once ready to move off local SQLite.
+- Point the deployment at a stable production domain (`vercel domains`/aliasing)
+  instead of the auto-generated per-deploy URL, if a fixed URL is wanted.
